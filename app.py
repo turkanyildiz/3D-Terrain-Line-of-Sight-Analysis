@@ -2,6 +2,7 @@ import streamlit as st
 import rasterio
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
 import folium
 from streamlit_folium import st_folium
 from pyproj import Transformer
@@ -11,7 +12,7 @@ st.set_page_config(page_title="3D Terrain LoS & 360° Viewshed Analyzer", layout
 st.title("🛰️ 3D Terrain Line-of-Sight (LoS) & 360° Viewshed Analysis Tool")
 st.markdown(
     "Interactive geospatial engineering platform using **30m Copernicus DEM (Ankara, UTM Zone 36N)** "
-    "for point-to-point Line-of-Sight profiling, interactive map visualization, and 360° radar viewshed modeling."
+    "for point-to-point Line-of-Sight profiling, interactive satellite map visualization, and 360° radar viewshed modeling."
 )
 
 @st.cache_data
@@ -125,8 +126,7 @@ with tab2:
     center_lat, center_lon = (lat1 + lat2) / 2, (lon1 + lon2) / 2
     m = folium.Map(location=[center_lat, center_lon], zoom_start=11, tiles="OpenStreetMap")
     folium.TileLayer(
-               tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-
+        tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         attr="Esri",
         name="Esri Satellite Imagery"
     ).add_to(m)
@@ -155,7 +155,7 @@ with tab2:
     ).add_to(m)
 
     folium.LayerControl().add_to(m)
-    st_folium(m, width=1100, height=500)
+    st_folium(m, width=1100, height=500, returned_objects=[])
 
 with tab3:
     st.markdown(
@@ -178,9 +178,9 @@ with tab3:
     obs_r_sub = r_obs - r_min
     obs_c_sub = c_obs - c_min
 
-    # Fast Polar Ray-Casting for 360-degree viewshed
+    # High-Density Polar Ray-Casting (1440 rays = 0.25 deg resolution)
     visibility_grid = np.full(sub_elev.shape, np.nan)
-    angles = np.linspace(0, 2 * np.pi, 360, endpoint=False)
+    angles = np.linspace(0, 2 * np.pi, 1440, endpoint=False)
     max_steps_ray = radius_px
 
     for theta in angles:
@@ -212,13 +212,17 @@ with tab3:
 
     st.info(f"📊 **Radar Coverage Efficiency:** **{visible_pct:.1f}%** of the {viewshed_radius_km} km sector is visible (Green) | **{100 - visible_pct:.1f}%** is terrain-masked blind spot (Red).")
 
-    fig_vs, ax_vs = plt.subplots(figsize=(9, 7), dpi=130)
+    fig_vs, ax_vs = plt.subplots(figsize=(9, 7), dpi=140)
     ax_vs.imshow(sub_elev, cmap="terrain", alpha=0.65)
     cmap_vs = plt.matplotlib.colors.ListedColormap(["#d32f2f", "#2e7d32"])
     ax_vs.imshow(visibility_grid, cmap=cmap_vs, alpha=0.55, vmin=0, vmax=1)
-    ax_vs.scatter([obs_c_sub], [obs_r_sub], color="#1565c0", s=120, edgecolors="white", linewidth=1.5, label="Radar Station", zorder=5)
-    ax_vs.set_title(f"360° Radar Viewshed Map ({viewshed_radius_km} km Radius) — Green: Visible | Red: Blind Spot", fontsize=11, fontweight="bold")
+    radar_dot = ax_vs.scatter([obs_c_sub], [obs_r_sub], color="#1565c0", s=120, edgecolors="white", linewidth=1.5, label="Radar Station", zorder=5)
+
+    visible_patch = mpatches.Patch(color="#2e7d32", alpha=0.65, label="Visible Sector (Clear LoS)")
+    blind_patch = mpatches.Patch(color="#d32f2f", alpha=0.65, label="Blind Spot (Terrain Masked)")
+    ax_vs.legend(handles=[radar_dot, visible_patch, blind_patch], loc="upper right", framealpha=0.9)
+
+    ax_vs.set_title(f"360° Radar Viewshed Map ({viewshed_radius_km} km Radius) — High-Resolution Polar Scan", fontsize=11, fontweight="bold")
     ax_vs.axis("off")
-    ax_vs.legend(loc="upper right")
     plt.tight_layout()
     st.pyplot(fig_vs)
