@@ -1,25 +1,19 @@
-# 3D Terrain Line-of-Sight (LoS) and Blind Spot Analysis Tool
+Global 3D Terrain Line-of-Sight (LoS) and 360° Radar Viewshed Platform
 
-An automated geospatial engineering tool developed in **Python** to evaluate Line-of-Sight (LoS) visibility and detect terrain-induced blind spots between an observer (radar tower, communication antenna, or electro-optical sensor) and a target (UAV/aircraft) using **30m Copernicus Digital Elevation Model (DEM)** data.
+A real-time geospatial engineering web application built in Python that supports Local High-Resolution DEMs, Custom GeoTIFF (.tif) Uploads, and Live Global Elevation API queries anywhere on Earth.
+Live Interactive Web App: streamlit.app
 
-## Engineering and Defense Applications
-- **Radar and Sensor Placement:** Identifying terrain masking and blind spots for air defense radars, border surveillance cameras, and UAV ground control stations.
-- **Tactical and Simulation Modeling:** Computing real-time terrain occlusion between units across metric coordinate systems.
+Key Capabilities
 
-## Geomatics and Geodetic Methodology
-1. **Metric Coordinate Projection:** Transforms geographic coordinates (`WGS84 - EPSG:4326`) into a metric planar projection (`WGS 84 / UTM Zone 36N - EPSG:32636`) for accurate distance and slope calculations.
-2. **Terrain Profile Sampling:** Interpolates sampling points every `30 meters` along the 3D ray path and extracts ground elevation (`Z_terrain`) directly from the GeoTIFF DEM raster.
-3. **Earth Curvature Correction:** Accounts for planetary curvature over long distances using `Delta_h = d^2 / (2 * R)` where `R = 6,371,000 m`.
-4. **Occlusion Detection:** Compares the effective terrain elevation against the linear ray elevation (`Z_ray`) incorporating observer tower height (`h1`) and target altitude (`h2`).
+1. Multi-Source Terrain Engine:
+	• Default High-Res DEM: Uses 30m Copernicus DEM over Ankara (UTM Zone 36N) for high-density 1,440-ray polar viewshed analysis.
+	• Custom GeoTIFF Uploader: Lets engineers upload any projected or WGS84 .tif DEM file for instant browser-based analysis.
+	• Live Global Elevation API: Fetches real-time elevation profiles and 360° polar scans anywhere worldwide (e.g., Istanbul Bosphorus, Mount Ararat, Bavarian Alps) via Open-Meteo API.
+2. 3D Elevation Cross-Section (LoS): Samples terrain along the 3D ray path with Earth curvature correction (Delta_h = d^2 / 2R) to detect terrain masking.
+3. Interactive Satellite & Terrain Map: Visualizes observer/target locations and real-time clear/obstructed laser rays on OpenStreetMap and Esri Satellite layers.
+4. 360° Radar Viewshed Coverage: Maps visible sectors (green), terrain-masked blind spots (red), and overall radar coverage efficiency (%).
 
-## Sample Results (Ankara, Turkiye - 35.39 km Profile)
+Tech Stack
 
-### 1. Obstructed Line-of-Sight (Blind Spot Detected)
-![Obstructed LoS](output_blocked.png)
-
-### 2. Clear Line-of-Sight (Target Above Terrain Masking)
-![Clear LoS](output_clear.png)
-
-## Tech Stack
-- **Python 3** (`GDAL / osgeo`, `NumPy`, `Matplotlib`, `PyQGIS`)
-- **QGIS 3.40 LTR** (DEM acquisition, CRS reprojection, and cross-section validation)
+• Python 3 (Streamlit, Rasterio, GDAL, NumPy, Matplotlib, Folium, PyProj, Requests)
+• QGIS 3.40 LTR
