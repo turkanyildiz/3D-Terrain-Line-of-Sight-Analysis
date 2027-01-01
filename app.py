@@ -1,228 +1,351 @@
 import streamlit as st
 import rasterio
+from rasterio.io import MemoryFile
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 import folium
 from streamlit_folium import st_folium
 from pyproj import Transformer
+import requests
 
 st.set_page_config(page_title="3D Terrain LoS & 360° Viewshed Analyzer", layout="wide")
 
-st.title("🛰️ 3D Terrain Line-of-Sight (LoS) & 360° Viewshed Analysis Tool")
+st.title("🛰️ Global 3D Terrain Line-of-Sight (LoS) & 360° Viewshed Platform")
 st.markdown(
-    "Interactive geospatial engineering platform using **30m Copernicus DEM (Ankara, UTM Zone 36N)** "
-    "for point-to-point Line-of-Sight profiling, interactive satellite map visualization, and 360° radar viewshed modeling."
+    "Real-time geospatial engineering platform supporting **Local High-Res DEM**, **Custom GeoTIFF Uploads**, "
+    "and **Live Global Elevation API** queries anywhere on Earth."
 )
 
-@st.cache_data
-def load_dem(path):
-    with rasterio.open(path) as src:
-        elev = src.read(1).astype(float)
-        transform = src.transform
-        bounds = src.bounds
-    return elev, transform, bounds
-
-elev, transform, bounds = load_dem("sample_ankara_dem.tif")
-rows, cols = elev.shape
-transformer_to_wgs84 = Transformer.from_crs("EPSG:32636", "EPSG:4326", always_xy=True)
-
-st.sidebar.header("⚙️ Sensor & Target Parameters")
-
-st.sidebar.subheader("1. Observer / Radar Station")
-obs_x_pct = st.sidebar.slider("Observer Easting Position (%)", 10, 90, 35)
-obs_y_pct = st.sidebar.slider("Observer Northing Position (%)", 10, 90, 55)
-h1 = st.sidebar.slider("Radar Tower Height h1 (m)", 5, 250, 45)
-
-st.sidebar.subheader("2. Target / UAV (For LoS Profile)")
-tgt_x_pct = st.sidebar.slider("Target Easting Position (%)", 10, 90, 75)
-tgt_y_pct = st.sidebar.slider("Target Northing Position (%)", 10, 90, 40)
-h2 = st.sidebar.slider("Target / UAV Altitude h2 (m)", 0, 1200, 120)
-
-st.sidebar.subheader("3. 360° Viewshed Settings")
-viewshed_radius_km = st.sidebar.slider("Radar Coverage Radius (km)", 3, 15, 8)
-target_layer_alt = st.sidebar.slider("360° Target Flight Altitude AGL (m)", 10, 500, 100)
-use_curvature = st.sidebar.checkbox("Apply Earth Curvature Correction (Δh ≈ d² / 2R)", value=True)
-
-# UTM Coordinates
-x1 = bounds.left + (bounds.right - bounds.left) * (obs_x_pct / 100.0)
-y1 = bounds.bottom + (bounds.top - bounds.bottom) * (obs_y_pct / 100.0)
-x2 = bounds.left + (bounds.right - bounds.left) * (tgt_x_pct / 100.0)
-y2 = bounds.bottom + (bounds.top - bounds.bottom) * (tgt_y_pct / 100.0)
-
-# Convert to WGS84 (Lat/Lon) for Interactive Map
-lon1, lat1 = transformer_to_wgs84.transform(x1, y1)
-lon2, lat2 = transformer_to_wgs84.transform(x2, y2)
-
-# --- 1. Point-to-Point LoS Calculation ---
-total_dist = np.hypot(x2 - x1, y2 - y1)
-num_steps = max(int(total_dist // 30), 10)
-xs = np.linspace(x1, x2, num_steps)
-ys = np.linspace(y1, y2, num_steps)
-distances = np.linspace(0, total_dist, num_steps)
-
-terrain_z = []
-for x, y in zip(xs, ys):
-    r, c = rasterio.transform.rowcol(transform, x, y)
-    r = np.clip(r, 0, rows - 1)
-    c = np.clip(c, 0, cols - 1)
-    terrain_z.append(elev[r, c])
-terrain_z = np.array(terrain_z)
+# --- DATA SOURCE SELECTION ---
+st.sidebar.header("📂 1. Terrain Data Source")
+data_mode = st.sidebar.radio(
+    "Select Elevation Source:",
+    [
+        "Default: Ankara 30m DEM",
+        "Upload Custom GeoTIFF (.tif)",
+        "Live Global API (Any Coordinates)"
+    ]
+)
 
 R_earth = 6371000.0
-if use_curvature:
-    effective_terrain_z = terrain_z - (distances ** 2) / (2 * R_earth)
+use_curvature = st.sidebar.checkbox("Apply Earth Curvature Correction (Δh ≈ d² / 2R)", value=True)
+
+# ==============================================================================
+# MODE A & B: RASTER DEM MODE (DEFAULT ANKARA OR UPLOADED GEOTIFF)
+# ==============================================================================
+if data_mode in ["Default: Ankara 30m DEM", "Upload Custom GeoTIFF (.tif)"]:
+    uploaded_file = None
+    if data_mode == "Upload Custom GeoTIFF (.tif)":
+        uploaded_file = st.sidebar.file_uploader("Upload a Projected or WGS84 DEM (.tif)", type=["tif", "tiff"])
+        if uploaded_file is None:
+            st.info("👈 Please upload a `.tif` / `.tiff` Digital Elevation Model file from the left sidebar to begin analysis.")
+            st.stop()
+
+    @st.cache_data
+    def load_raster_data(file_bytes=None):
+        if file_bytes is not None:
+            with MemoryFile(file_bytes) as memfile:
+                with memfile.open() as src:
+                    elev = src.read(1).astype(float)
+                    transform = src.transform
+                    bounds = src.bounds
+                    crs_str = src.crs.to_string() if src.crs else "EPSG:32636"
+        else:
+            with rasterio.open("sample_ankara_dem.tif") as src:
+                elev = src.read(1).astype(float)
+                transform = src.transform
+                bounds = src.bounds
+                crs_str = src.crs.to_string() if src.crs else "EPSG:32636"
+        return elev, transform, bounds, crs_str
+
+    elev, transform, bounds, crs_str = load_raster_data(uploaded_file.getvalue() if uploaded_file else None)
+    rows, cols = elev.shape
+
+    # Handle CRS transformation safely
+    try:
+        transformer_to_wgs84 = Transformer.from_crs(crs_str, "EPSG:4326", always_xy=True)
+        is_geographic = Transformer.from_crs(crs_str, "EPSG:4326").source_crs.is_geographic
+    except Exception:
+        transformer_to_wgs84 = Transformer.from_crs("EPSG:32636", "EPSG:4326", always_xy=True)
+        is_geographic = False
+
+    st.sidebar.header("⚙️ 2. Sensor & Target Parameters")
+    obs_x_pct = st.sidebar.slider("Observer Easting / Lon Position (%)", 10, 90, 35)
+    obs_y_pct = st.sidebar.slider("Observer Northing / Lat Position (%)", 10, 90, 55)
+    h1 = st.sidebar.slider("Radar Tower Height h1 (m)", 5, 250, 45)
+
+    tgt_x_pct = st.sidebar.slider("Target Easting / Lon Position (%)", 10, 90, 75)
+    tgt_y_pct = st.sidebar.slider("Target Northing / Lat Position (%)", 10, 90, 40)
+    h2 = st.sidebar.slider("Target / UAV Altitude h2 (m)", 0, 1200, 120)
+
+    st.sidebar.header("📡 3. 360° Viewshed Settings")
+    viewshed_radius_km = st.sidebar.slider("Radar Coverage Radius (km)", 2, 15, 8)
+    target_layer_alt = st.sidebar.slider("360° Target Flight Altitude AGL (m)", 10, 500, 100)
+
+    x1 = bounds.left + (bounds.right - bounds.left) * (obs_x_pct / 100.0)
+    y1 = bounds.bottom + (bounds.top - bounds.bottom) * (obs_y_pct / 100.0)
+    x2 = bounds.left + (bounds.right - bounds.left) * (tgt_x_pct / 100.0)
+    y2 = bounds.bottom + (bounds.top - bounds.bottom) * (tgt_y_pct / 100.0)
+
+    lon1, lat1 = transformer_to_wgs84.transform(x1, y1)
+    lon2, lat2 = transformer_to_wgs84.transform(x2, y2)
+
+    # Calculate metric distance even if uploaded raster is in degrees (WGS84)
+    if is_geographic:
+        m_per_deg_lat = 111320.0
+        m_per_deg_lon = 111320.0 * np.cos(np.radians((lat1 + lat2) / 2.0))
+        total_dist = np.hypot((x2 - x1) * m_per_deg_lon, (y2 - y1) * m_per_deg_lat)
+        pixel_size_m = abs(transform.a) * m_per_deg_lon
+    else:
+        total_dist = np.hypot(x2 - x1, y2 - y1)
+        pixel_size_m = abs(transform.a)
+
+    num_steps = max(int(total_dist // max(pixel_size_m, 30)), 15)
+    xs = np.linspace(x1, x2, num_steps)
+    ys = np.linspace(y1, y2, num_steps)
+    distances = np.linspace(0, total_dist, num_steps)
+
+    terrain_z = []
+    for x, y in zip(xs, ys):
+        r, c = rasterio.transform.rowcol(transform, x, y)
+        r = int(np.clip(r, 0, rows - 1))
+        c = int(np.clip(c, 0, cols - 1))
+        terrain_z.append(elev[r, c])
+    terrain_z = np.array(terrain_z)
+
+    effective_terrain_z = terrain_z - ((distances ** 2) / (2 * R_earth)) if use_curvature else terrain_z.copy()
+    z_start = effective_terrain_z[0] + h1
+    z_end = effective_terrain_z[-1] + h2
+    los_z = np.linspace(z_start, z_end, num_steps)
+
+    blocked_mask = effective_terrain_z > los_z
+    is_blocked = bool(np.any(blocked_mask))
+
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("LoS Distance", f"{total_dist / 1000:.2f} km")
+    col2.metric("Radar Ground Elev.", f"{terrain_z[0]:.1f} m")
+    col3.metric("Max Ridge Elev.", f"{np.max(terrain_z):.1f} m")
+    col4.metric("LoS Status", "🔴 OBSTRUCTED" if is_blocked else "🟢 CLEAR")
+
+    tab1, tab2, tab3 = st.tabs([
+        "📈 3D Elevation Cross-Section (LoS)",
+        "🗺️ Interactive Satellite & Terrain Map",
+        "📡 360° Radar Viewshed Coverage Map"
+    ])
+
+    with tab1:
+        fig, ax = plt.subplots(figsize=(12, 4.8), dpi=140)
+        dist_km = distances / 1000.0
+        status_text = "OBSTRUCTED (BLIND SPOT DETECTED)" if is_blocked else "CLEAR LINE-OF-SIGHT"
+
+        ax.fill_between(dist_km, effective_terrain_z, np.min(effective_terrain_z) - 40, color="#8d6e63", alpha=0.55, label="3D Terrain Profile (DEM)")
+        ax.plot(dist_km, effective_terrain_z, color="#4e342e", linewidth=1.8)
+        line_color = "#d32f2f" if is_blocked else "#2e7d32"
+        ax.plot(dist_km, los_z, linestyle="--", color=line_color, linewidth=2.2, label=f"Line of Sight - {status_text}")
+
+        if is_blocked:
+            ax.fill_between(dist_km, los_z, effective_terrain_z, where=blocked_mask, color="red", alpha=0.45, label="Terrain Masking (Blind Spot)")
+
+        ax.scatter([0], [z_start], color="#1565c0", s=90, zorder=5, label=f"Radar Tower (+{h1}m)")
+        ax.scatter([dist_km[-1]], [z_end], color="#ff8f00", s=90, zorder=5, label=f"Target / UAV (+{h2}m)")
+
+        ax.set_title(f"Automated 3D Terrain Line-of-Sight Profile | {status_text}", fontsize=12, fontweight="bold")
+        ax.set_xlabel("Distance (km)")
+        ax.set_ylabel("Elevation Above Sea Level (m)")
+        ax.grid(True, linestyle=":", alpha=0.6)
+        ax.legend(loc="best")
+        plt.tight_layout()
+        st.pyplot(fig)
+
+    with tab2:
+        st.markdown(f"**Radar Coordinates:** `{lat1:.5f}° N, {lon1:.5f}° E` | **Target Coordinates:** `{lat2:.5f}° N, {lon2:.5f}° E`")
+        m = folium.Map(location=[(lat1 + lat2) / 2, (lon1 + lon2) / 2], zoom_start=11, tiles="OpenStreetMap")
+        folium.TileLayer(
+            tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            attr="Esri",
+            name="Esri Satellite Imagery"
+        ).add_to(m)
+
+        folium.Marker([lat1, lon1], popup=f"Radar (+{h1}m)", icon=folium.Icon(color="blue", icon="tower-broadcast", prefix="fa")).add_to(m)
+        folium.Marker([lat2, lon2], popup=f"Target (+{h2}m)", icon=folium.Icon(color="orange", icon="plane", prefix="fa")).add_to(m)
+        folium.PolyLine(
+            [[lat1, lon1], [lat2, lon2]],
+            color="red" if is_blocked else "green",
+            weight=4,
+            opacity=0.85
+        ).add_to(m)
+        folium.LayerControl().add_to(m)
+        st_folium(m, width=1100, height=500, returned_objects=[])
+
+    with tab3:
+        r_obs, c_obs = rasterio.transform.rowcol(transform, x1, y1)
+        r_obs = int(np.clip(r_obs, 0, rows - 1))
+        c_obs = int(np.clip(c_obs, 0, cols - 1))
+        obs_z_total = elev[r_obs, c_obs] + h1
+
+        step_m = max(pixel_size_m, 10.0)
+        radius_px = max(int((viewshed_radius_km * 1000) / step_m), 10)
+        r_min, r_max = max(0, r_obs - radius_px), min(rows, r_obs + radius_px)
+        c_min, c_max = max(0, c_obs - radius_px), min(cols, c_obs + radius_px)
+
+        sub_elev = elev[r_min:r_max, c_min:c_max]
+        sub_rows, sub_cols = sub_elev.shape
+        obs_r_sub, obs_c_sub = r_obs - r_min, c_obs - c_min
+
+        visibility_grid = np.full(sub_elev.shape, np.nan)
+        angles = np.linspace(0, 2 * np.pi, 1440, endpoint=False)
+
+        for theta in angles:
+            max_slope = -np.inf
+            for step in range(1, radius_px):
+                rr = int(round(obs_r_sub + step * np.sin(theta)))
+                cc = int(round(obs_c_sub + step * np.cos(theta)))
+                if rr < 0 or rr >= sub_rows or cc < 0 or cc >= sub_cols:
+                    break
+                dist_m = step * step_m
+                if dist_m > viewshed_radius_km * 1000:
+                    break
+                curv = (dist_m ** 2) / (2 * R_earth) if use_curvature else 0.0
+                ground_z = sub_elev[rr, cc] - curv
+                terrain_slope = (ground_z - obs_z_total) / dist_m
+                target_slope = ((ground_z + target_layer_alt) - obs_z_total) / dist_m
+
+                visibility_grid[rr, cc] = 1.0 if target_slope >= max_slope else 0.0
+                if terrain_slope > max_slope:
+                    max_slope = terrain_slope
+
+        valid_cells = visibility_grid[~np.isnan(visibility_grid)]
+        visible_pct = (np.sum(valid_cells == 1.0) / len(valid_cells) * 100) if len(valid_cells) > 0 else 0.0
+        st.info(f"📊 **Radar Coverage Efficiency:** **{visible_pct:.1f}%** Visible (Green) | **{100 - visible_pct:.1f}%** Blind Spot (Red)")
+
+        fig_vs, ax_vs = plt.subplots(figsize=(9, 7), dpi=140)
+        ax_vs.imshow(sub_elev, cmap="terrain", alpha=0.65)
+        cmap_vs = plt.matplotlib.colors.ListedColormap(["#d32f2f", "#2e7d32"])
+        ax_vs.imshow(visibility_grid, cmap=cmap_vs, alpha=0.55, vmin=0, vmax=1)
+        radar_dot = ax_vs.scatter([obs_c_sub], [obs_r_sub], color="#1565c0", s=120, edgecolors="white", linewidth=1.5, label="Radar Station", zorder=5)
+        visible_patch = mpatches.Patch(color="#2e7d32", alpha=0.65, label="Visible Sector (Clear LoS)")
+        blind_patch = mpatches.Patch(color="#d32f2f", alpha=0.65, label="Blind Spot (Terrain Masked)")
+        ax_vs.legend(handles=[radar_dot, visible_patch, blind_patch], loc="upper right", framealpha=0.9)
+        ax_vs.set_title(f"360° Radar Viewshed Map ({viewshed_radius_km} km Radius)", fontsize=11, fontweight="bold")
+        ax_vs.axis("off")
+        plt.tight_layout()
+        st.pyplot(fig_vs)
+
+# ==============================================================================
+# MODE C: LIVE GLOBAL ELEVATION API (ANY COORDINATES WORLDWIDE)
+# ==============================================================================
 else:
-    effective_terrain_z = terrain_z.copy()
-
-z_start = effective_terrain_z[0] + h1
-z_end = effective_terrain_z[-1] + h2
-los_z = np.linspace(z_start, z_end, num_steps)
-
-blocked_mask = effective_terrain_z > los_z
-is_blocked = bool(np.any(blocked_mask))
-
-# Top Metrics
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("LoS Distance", f"{total_dist / 1000:.2f} km")
-col2.metric("Radar Ground Elev.", f"{terrain_z[0]:.1f} m")
-col3.metric("Max Ridge Elev.", f"{np.max(terrain_z):.1f} m")
-col4.metric("LoS Status", "🔴 OBSTRUCTED" if is_blocked else "🟢 CLEAR")
-
-# Tabs for Different Engineering Views
-tab1, tab2, tab3 = st.tabs([
-    "📈 3D Elevation Cross-Section (LoS)",
-    "🗺️ Interactive Satellite & Terrain Map",
-    "📡 360° Radar Viewshed Coverage Map"
-])
-
-with tab1:
-    fig, ax = plt.subplots(figsize=(12, 4.8), dpi=140)
-    dist_km = distances / 1000.0
-    status_text = "OBSTRUCTED (BLIND SPOT DETECTED)" if is_blocked else "CLEAR LINE-OF-SIGHT"
-
-    ax.fill_between(dist_km, effective_terrain_z, np.min(effective_terrain_z) - 40, color="#8d6e63", alpha=0.55, label="3D Terrain Profile (DEM)")
-    ax.plot(dist_km, effective_terrain_z, color="#4e342e", linewidth=1.8)
-
-    line_color = "#d32f2f" if is_blocked else "#2e7d32"
-    ax.plot(dist_km, los_z, linestyle="--", color=line_color, linewidth=2.2, label=f"Line of Sight - {status_text}")
-
-    if is_blocked:
-        ax.fill_between(dist_km, los_z, effective_terrain_z, where=blocked_mask, color="red", alpha=0.45, label="Terrain Masking (Blind Spot)")
-
-    ax.scatter([0], [z_start], color="#1565c0", s=90, zorder=5, label=f"Radar Tower (+{h1}m)")
-    ax.scatter([dist_km[-1]], [z_end], color="#ff8f00", s=90, zorder=5, label=f"Target / UAV (+{h2}m)")
-
-    ax.set_title(f"Automated 3D Terrain Line-of-Sight Profile | {status_text}", fontsize=12, fontweight="bold")
-    ax.set_xlabel("Distance (km)")
-    ax.set_ylabel("Elevation Above Sea Level (m)")
-    ax.grid(True, linestyle=":", alpha=0.6)
-    ax.legend(loc="best")
-    plt.tight_layout()
-    st.pyplot(fig)
-
-with tab2:
-    st.markdown(f"**Radar Coordinates:** `{lat1:.5f}° N, {lon1:.5f}° E` | **Target Coordinates:** `{lat2:.5f}° N, {lon2:.5f}° E`")
-    center_lat, center_lon = (lat1 + lat2) / 2, (lon1 + lon2) / 2
-    m = folium.Map(location=[center_lat, center_lon], zoom_start=11, tiles="OpenStreetMap")
-    folium.TileLayer(
-        tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        attr="Esri",
-        name="Esri Satellite Imagery"
-    ).add_to(m)
-
-    folium.Marker(
-        [lat1, lon1],
-        popup=f"Radar Tower (+{h1}m)",
-        tooltip="Observer / Radar Station",
-        icon=folium.Icon(color="blue", icon="tower-broadcast", prefix="fa")
-    ).add_to(m)
-
-    folium.Marker(
-        [lat2, lon2],
-        popup=f"Target / UAV (+{h2}m)",
-        tooltip="Target / UAV",
-        icon=folium.Icon(color="orange", icon="plane", prefix="fa")
-    ).add_to(m)
-
-    ray_color = "red" if is_blocked else "green"
-    folium.PolyLine(
-        locations=[[lat1, lon1], [lat2, lon2]],
-        color=ray_color,
-        weight=4,
-        opacity=0.85,
-        tooltip=f"Line of Sight: {'Obstructed' if is_blocked else 'Clear'} ({total_dist/1000:.2f} km)"
-    ).add_to(m)
-
-    folium.LayerControl().add_to(m)
-    st_folium(m, width=1100, height=500, returned_objects=[])
-
-with tab3:
-    st.markdown(
-        f"Computing **360° Radar Visibility (Viewshed)** within a **{viewshed_radius_km} km** radius "
-        f"for targets flying at **{target_layer_alt} m** above ground level."
+    st.sidebar.header("🌍 2. Global Coordinates (WGS84)")
+    preset = st.sidebar.selectbox(
+        "Quick Presets (or enter custom below):",
+        [
+            "Custom Coordinates",
+            "Istanbul Bosphorus (Turkey)",
+            "Mount Ararat / Ağrı Dağı (Turkey)",
+            "Munich / Bavarian Alps (Germany)"
+        ]
     )
-    r_obs, c_obs = rasterio.transform.rowcol(transform, x1, y1)
-    r_obs = int(np.clip(r_obs, 0, rows - 1))
-    c_obs = int(np.clip(c_obs, 0, cols - 1))
-    obs_z_total = elev[r_obs, c_obs] + h1
 
-    radius_px = int((viewshed_radius_km * 1000) / 30)
-    r_min = max(0, r_obs - radius_px)
-    r_max = min(rows, r_obs + radius_px)
-    c_min = max(0, c_obs - radius_px)
-    c_max = min(cols, c_obs + radius_px)
+    if preset == "Istanbul Bosphorus (Turkey)":
+        def_lat1, def_lon1, def_lat2, def_lon2 = 41.0800, 29.0200, 41.1200, 29.1100
+    elif preset == "Mount Ararat / Ağrı Dağı (Turkey)":
+        def_lat1, def_lon1, def_lat2, def_lon2 = 39.6200, 44.2000, 39.7500, 44.3800
+    elif preset == "Munich / Bavarian Alps (Germany)":
+        def_lat1, def_lon1, def_lat2, def_lon2 = 47.4200, 10.9800, 47.5200, 11.1500
+    else:
+        def_lat1, def_lon1, def_lat2, def_lon2 = 39.9255, 32.8369, 39.9600, 33.0500
 
-    sub_elev = elev[r_min:r_max, c_min:c_max]
-    sub_rows, sub_cols = sub_elev.shape
-    obs_r_sub = r_obs - r_min
-    obs_c_sub = c_obs - c_min
+    lat1 = st.sidebar.number_input("Observer Latitude (° N)", value=def_lat1, format="%.5f")
+    lon1 = st.sidebar.number_input("Observer Longitude (° E)", value=def_lon1, format="%.5f")
+    h1 = st.sidebar.slider("Radar Tower Height h1 (m)", 5, 250, 50)
 
-    # High-Density Polar Ray-Casting (1440 rays = 0.25 deg resolution)
-    visibility_grid = np.full(sub_elev.shape, np.nan)
-    angles = np.linspace(0, 2 * np.pi, 1440, endpoint=False)
-    max_steps_ray = radius_px
+    lat2 = st.sidebar.number_input("Target Latitude (° N)", value=def_lat2, format="%.5f")
+    lon2 = st.sidebar.number_input("Target Longitude (° E)", value=def_lon2, format="%.5f")
+    h2 = st.sidebar.slider("Target / UAV Altitude h2 (m)", 0, 1500, 150)
 
-    for theta in angles:
-        max_slope = -np.inf
-        for step in range(1, max_steps_ray):
-            rr = int(round(obs_r_sub + step * np.sin(theta)))
-            cc = int(round(obs_c_sub + step * np.cos(theta)))
-            if rr < 0 or rr >= sub_rows or cc < 0 or cc >= sub_cols:
-                break
-            dist_m = step * 30.0
-            if dist_m > viewshed_radius_km * 1000:
-                break
-            curv = (dist_m ** 2) / (2 * R_earth) if use_curvature else 0.0
-            ground_z = sub_elev[rr, cc] - curv
-            terrain_slope = (ground_z - obs_z_total) / dist_m
-            target_z = ground_z + target_layer_alt
-            target_slope = (target_z - obs_z_total) / dist_m
+    @st.cache_data(ttl=3600)
+    def fetch_live_elevation_profile(la1, lo1, la2, lo2, samples=80):
+        lats = np.linspace(la1, la2, samples)
+        lons = np.linspace(lo1, lo2, samples)
+        lat_str = ",".join([f"{x:.5f}" for x in lats])
+        lon_str = ",".join([f"{x:.5f}" for x in lons])
+        url = f"https://open-meteo.com{lat_str}&longitude={lon_str}"
+        resp = requests.get(url, timeout=10)
+        resp.raise_for_status()
+        elevations = np.array(resp.json()["elevation"], dtype=float)
+        return lats, lons, elevations
 
-            if target_slope >= max_slope:
-                visibility_grid[rr, cc] = 1.0  # Visible
-            else:
-                visibility_grid[rr, cc] = 0.0  # Blind Spot
+    with st.spinner("🌐 Fetching real-time global elevation data via Open-Meteo API..."):
+        try:
+            lats, lons, terrain_z = fetch_live_elevation_profile(lat1, lon1, lat2, lon2, samples=80)
+        except Exception as e:
+            st.error(f"Live API request failed: {e}")
+            st.stop()
 
-            if terrain_slope > max_slope:
-                max_slope = terrain_slope
+    # Haversine / Metric distance
+    m_per_deg_lat = 111320.0
+    m_per_deg_lon = 111320.0 * np.cos(np.radians((lat1 + lat2) / 2.0))
+    total_dist = np.hypot((lon2 - lon1) * m_per_deg_lon, (lat2 - lat1) * m_per_deg_lat)
+    distances = np.linspace(0, total_dist, len(terrain_z))
 
-    valid_cells = visibility_grid[~np.isnan(visibility_grid)]
-    visible_pct = (np.sum(valid_cells == 1.0) / len(valid_cells) * 100) if len(valid_cells) > 0 else 0.0
+    effective_terrain_z = terrain_z - ((distances ** 2) / (2 * R_earth)) if use_curvature else terrain_z.copy()
+    z_start = effective_terrain_z[0] + h1
+    z_end = effective_terrain_z[-1] + h2
+    los_z = np.linspace(z_start, z_end, len(terrain_z))
 
-    st.info(f"📊 **Radar Coverage Efficiency:** **{visible_pct:.1f}%** of the {viewshed_radius_km} km sector is visible (Green) | **{100 - visible_pct:.1f}%** is terrain-masked blind spot (Red).")
+    blocked_mask = effective_terrain_z > los_z
+    is_blocked = bool(np.any(blocked_mask))
 
-    fig_vs, ax_vs = plt.subplots(figsize=(9, 7), dpi=140)
-    ax_vs.imshow(sub_elev, cmap="terrain", alpha=0.65)
-    cmap_vs = plt.matplotlib.colors.ListedColormap(["#d32f2f", "#2e7d32"])
-    ax_vs.imshow(visibility_grid, cmap=cmap_vs, alpha=0.55, vmin=0, vmax=1)
-    radar_dot = ax_vs.scatter([obs_c_sub], [obs_r_sub], color="#1565c0", s=120, edgecolors="white", linewidth=1.5, label="Radar Station", zorder=5)
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Global LoS Distance", f"{total_dist / 1000:.2f} km")
+    col2.metric("Observer Ground Elev.", f"{terrain_z[0]:.1f} m")
+    col3.metric("Max Terrain Peak", f"{np.max(terrain_z):.1f} m")
+    col4.metric("Live LoS Status", "🔴 OBSTRUCTED" if is_blocked else "🟢 CLEAR")
 
-    visible_patch = mpatches.Patch(color="#2e7d32", alpha=0.65, label="Visible Sector (Clear LoS)")
-    blind_patch = mpatches.Patch(color="#d32f2f", alpha=0.65, label="Blind Spot (Terrain Masked)")
-    ax_vs.legend(handles=[radar_dot, visible_patch, blind_patch], loc="upper right", framealpha=0.9)
+    tab1, tab2 = st.tabs([
+        "📈 Live 3D Elevation Cross-Section (LoS)",
+        "🗺️ Live Global Satellite & Terrain Map"
+    ])
 
-    ax_vs.set_title(f"360° Radar Viewshed Map ({viewshed_radius_km} km Radius) — High-Resolution Polar Scan", fontsize=11, fontweight="bold")
-    ax_vs.axis("off")
-    plt.tight_layout()
-    st.pyplot(fig_vs)
+    with tab1:
+        fig, ax = plt.subplots(figsize=(12, 4.8), dpi=140)
+        dist_km = distances / 1000.0
+        status_text = "OBSTRUCTED (BLIND SPOT DETECTED)" if is_blocked else "CLEAR LINE-OF-SIGHT"
+
+        ax.fill_between(dist_km, effective_terrain_z, np.min(effective_terrain_z) - 40, color="#8d6e63", alpha=0.55, label="Live Global DEM Profile")
+        ax.plot(dist_km, effective_terrain_z, color="#4e342e", linewidth=1.8)
+        ax.plot(dist_km, los_z, linestyle="--", color="#d32f2f" if is_blocked else "#2e7d32", linewidth=2.2, label=f"Line of Sight - {status_text}")
+
+        if is_blocked:
+            ax.fill_between(dist_km, los_z, effective_terrain_z, where=blocked_mask, color="red", alpha=0.45, label="Terrain Masking (Blind Spot)")
+
+        ax.scatter([0], [z_start], color="#1565c0", s=90, zorder=5, label=f"Observer (+{h1}m)")
+        ax.scatter([dist_km[-1]], [z_end], color="#ff8f00", s=90, zorder=5, label=f"Target / UAV (+{h2}m)")
+
+        ax.set_title(f"Real-Time Global 3D Line-of-Sight Profile | {status_text}", fontsize=12, fontweight="bold")
+        ax.set_xlabel("Distance (km)")
+        ax.set_ylabel("Elevation Above Sea Level (m)")
+        ax.grid(True, linestyle=":", alpha=0.6)
+        ax.legend(loc="best")
+        plt.tight_layout()
+        st.pyplot(fig)
+
+    with tab2:
+        m = folium.Map(location=[(lat1 + lat2) / 2, (lon1 + lon2) / 2], zoom_start=11, tiles="OpenStreetMap")
+        folium.TileLayer(
+            tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            attr="Esri",
+            name="Esri Satellite Imagery"
+        ).add_to(m)
+
+        folium.Marker([lat1, lon1], popup=f"Observer (+{h1}m)", icon=folium.Icon(color="blue", icon="tower-broadcast", prefix="fa")).add_to(m)
+        folium.Marker([lat2, lon2], popup=f"Target (+{h2}m)", icon=folium.Icon(color="orange", icon="plane", prefix="fa")).add_to(m)
+        folium.PolyLine(
+            [[lat1, lon1], [lat2, lon2]],
+            color="red" if is_blocked else "green",
+            weight=4,
+            opacity=0.85
+        ).add_to(m)
+        folium.LayerControl().add_to(m)
+        st_folium(m, width=1100, height=500, returned_objects=[])
