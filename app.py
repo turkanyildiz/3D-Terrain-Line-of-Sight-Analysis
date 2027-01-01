@@ -62,7 +62,6 @@ if data_mode in ["Default: Ankara 30m DEM", "Upload Custom GeoTIFF (.tif)"]:
     elev, transform, bounds, crs_str = load_raster_data(uploaded_file.getvalue() if uploaded_file else None)
     rows, cols = elev.shape
 
-    # Handle CRS transformation safely
     try:
         transformer_to_wgs84 = Transformer.from_crs(crs_str, "EPSG:4326", always_xy=True)
         is_geographic = Transformer.from_crs(crs_str, "EPSG:4326").source_crs.is_geographic
@@ -91,7 +90,6 @@ if data_mode in ["Default: Ankara 30m DEM", "Upload Custom GeoTIFF (.tif)"]:
     lon1, lat1 = transformer_to_wgs84.transform(x1, y1)
     lon2, lat2 = transformer_to_wgs84.transform(x2, y2)
 
-    # Calculate metric distance even if uploaded raster is in degrees (WGS84)
     if is_geographic:
         m_per_deg_lat = 111320.0
         m_per_deg_lon = 111320.0 * np.cos(np.radians((lat1 + lat2) / 2.0))
@@ -270,8 +268,7 @@ else:
         lons = np.linspace(lo1, lo2, samples)
         lat_str = ",".join([f"{x:.5f}" for x in lats])
         lon_str = ",".join([f"{x:.5f}" for x in lons])
-url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str}&longitude={lon_str}"
-
+        url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str}&longitude={lon_str}"
         resp = requests.get(url, timeout=10)
         resp.raise_for_status()
         elevations = np.array(resp.json()["elevation"], dtype=float)
@@ -284,7 +281,6 @@ url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str
             st.error(f"Live API request failed: {e}")
             st.stop()
 
-    # Haversine / Metric distance
     m_per_deg_lat = 111320.0
     m_per_deg_lon = 111320.0 * np.cos(np.radians((lat1 + lat2) / 2.0))
     total_dist = np.hypot((lon2 - lon1) * m_per_deg_lon, (lat2 - lat1) * m_per_deg_lat)
