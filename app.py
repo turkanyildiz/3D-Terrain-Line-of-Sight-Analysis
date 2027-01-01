@@ -8,6 +8,7 @@ import folium
 from streamlit_folium import st_folium
 from pyproj import Transformer
 import requests
+import time
 
 st.set_page_config(page_title="3D Terrain LoS & 360° Viewshed Analyzer", layout="wide")
 
@@ -271,11 +272,13 @@ else:
         all_elevs = []
         base_url = "https://api." + "open-meteo.com" + "/v1/elevation"
         for i in range(0, len(lat_list), batch_size):
+            if i > 0:
+                time.sleep(0.35)
             chunk_lats = lat_list[i:i + batch_size]
             chunk_lons = lon_list[i:i + batch_size]
             lat_str = ",".join([f"{x:.5f}" for x in chunk_lats])
             lon_str = ",".join([f"{x:.5f}" for x in chunk_lons])
-            resp = requests.get(f"{base_url}?latitude={lat_str}&longitude={lon_str}", timeout=12)
+            resp = requests.get(f"{base_url}?latitude={lat_str}&longitude={lon_str}", timeout=15)
             resp.raise_for_status()
             all_elevs.extend(resp.json()["elevation"])
         return np.array(all_elevs, dtype=float)
@@ -357,9 +360,9 @@ else:
         st_folium(m, width=1100, height=500, returned_objects=[])
 
     with tab3:
-        st.markdown(f"Running **360° Polar Radar Scan (720 global elevation samples)** within **{global_radius_km} km** around `({lat1:.4f}° N, {lon1:.4f}° E)`.")
-        n_rays = 36
-        n_steps = 20
+        st.markdown(f"Running **360° Polar Radar Scan (288 global elevation samples)** within **{global_radius_km} km** around `({lat1:.4f}° N, {lon1:.4f}° E)`.")
+        n_rays = 24
+        n_steps = 12
         angles_deg = np.linspace(0, 360, n_rays, endpoint=False)
         radii_m = np.linspace(global_radius_km * 1000.0 / n_steps, global_radius_km * 1000.0, n_steps)
 
@@ -376,7 +379,7 @@ else:
                 query_lats.append(lat1 + d_north / m_lat)
                 query_lons.append(lon1 + d_east / m_lon)
 
-        with st.spinner("📡 Scanning 360° global elevation sectors (36 rays × 20 range rings)..."):
+        with st.spinner("📡 Scanning 360° global elevation sectors (24 rays × 12 range rings)..."):
             try:
                 polar_elevs = fetch_elevations_batched(query_lats, query_lons)
             except Exception as e:
@@ -403,7 +406,6 @@ else:
         visible_pct = float(np.mean(vis_matrix) * 100.0)
         st.info(f"📊 **Global Radar Coverage Efficiency:** **{visible_pct:.1f}%** Visible (Green) | **{100 - visible_pct:.1f}%** Terrain Blind Spot (Red)")
 
-        # Polar Plot for Global 360 Viewshed
         theta_edges = np.deg2rad(np.linspace(0, 360, n_rays + 1))
         r_edges = np.concatenate([[0], radii_m / 1000.0])
         THETA, R_GRID = np.meshgrid(theta_edges, r_edges, indexing="ij")
