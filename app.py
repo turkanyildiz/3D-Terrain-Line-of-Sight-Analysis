@@ -125,7 +125,8 @@ with tab2:
     center_lat, center_lon = (lat1 + lat2) / 2, (lon1 + lon2) / 2
     m = folium.Map(location=[center_lat, center_lon], zoom_start=11, tiles="OpenStreetMap")
     folium.TileLayer(
-        tiles="https://arcgisonline.com{z}/{y}/{x}",
+               tiles="https://arcgisonline.com" + "/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+
         attr="Esri",
         name="Esri Satellite Imagery"
     ).add_to(m)
