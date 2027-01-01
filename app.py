@@ -231,7 +231,7 @@ if data_mode in ["Default: Ankara 30m DEM", "Upload Custom GeoTIFF (.tif)"]:
         st.pyplot(fig_vs)
 
 # ==============================================================================
-# MODE C: LIVE GLOBAL ELEVATION API (ANY COORDINATES WORLDWIDE)
+# MODE C: LIVE GLOBAL ELEVATION API (ANY COORDINATES WORLDWIDE + 360° VIEWSHED)
 # ==============================================================================
 else:
     st.sidebar.header("🌍 2. Global Coordinates (WGS84)")
@@ -262,21 +262,29 @@ else:
     lon2 = st.sidebar.number_input("Target Longitude (° E)", value=def_lon2, format="%.5f")
     h2 = st.sidebar.slider("Target / UAV Altitude h2 (m)", 0, 1500, 150)
 
+    st.sidebar.header("📡 3. Global 360° Viewshed Settings")
+    global_radius_km = st.sidebar.slider("Global Radar Radius (km)", 2, 15, 6)
+    global_target_alt = st.sidebar.slider("Global Target Altitude AGL (m)", 10, 500, 100)
+
     @st.cache_data(ttl=3600)
-    def fetch_live_elevation_profile(la1, lo1, la2, lo2, samples=80):
-        lats = np.linspace(la1, la2, samples)
-        lons = np.linspace(lo1, lo2, samples)
-        lat_str = ",".join([f"{x:.5f}" for x in lats])
-        lon_str = ",".join([f"{x:.5f}" for x in lons])
-        url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str}&longitude={lon_str}"
-        resp = requests.get(url, timeout=10)
-        resp.raise_for_status()
-        elevations = np.array(resp.json()["elevation"], dtype=float)
-        return lats, lons, elevations
+    def fetch_elevations_batched(lat_list, lon_list, batch_size=95):
+        all_elevs = []
+        base_url = "https://api." + "open-meteo.com" + "/v1/elevation"
+        for i in range(0, len(lat_list), batch_size):
+            chunk_lats = lat_list[i:i + batch_size]
+            chunk_lons = lon_list[i:i + batch_size]
+            lat_str = ",".join([f"{x:.5f}" for x in chunk_lats])
+            lon_str = ",".join([f"{x:.5f}" for x in chunk_lons])
+            resp = requests.get(f"{base_url}?latitude={lat_str}&longitude={lon_str}", timeout=12)
+            resp.raise_for_status()
+            all_elevs.extend(resp.json()["elevation"])
+        return np.array(all_elevs, dtype=float)
 
     with st.spinner("🌐 Fetching real-time global elevation data via Open-Meteo API..."):
         try:
-            lats, lons, terrain_z = fetch_live_elevation_profile(lat1, lon1, lat2, lon2, samples=80)
+            lats = np.linspace(lat1, lat2, 80)
+            lons = np.linspace(lon1, lon2, 80)
+            terrain_z = fetch_elevations_batched(lats, lons)
         except Exception as e:
             st.error(f"Live API request failed: {e}")
             st.stop()
@@ -300,9 +308,10 @@ else:
     col3.metric("Max Terrain Peak", f"{np.max(terrain_z):.1f} m")
     col4.metric("Live LoS Status", "🔴 OBSTRUCTED" if is_blocked else "🟢 CLEAR")
 
-    tab1, tab2 = st.tabs([
+    tab1, tab2, tab3 = st.tabs([
         "📈 Live 3D Elevation Cross-Section (LoS)",
-        "🗺️ Live Global Satellite & Terrain Map"
+        "🗺️ Live Global Satellite & Terrain Map",
+        "📡 360° Global Radar Viewshed"
     ])
 
     with tab1:
@@ -346,3 +355,71 @@ else:
         ).add_to(m)
         folium.LayerControl().add_to(m)
         st_folium(m, width=1100, height=500, returned_objects=[])
+
+    with tab3:
+        st.markdown(f"Running **360° Polar Radar Scan (720 global elevation samples)** within **{global_radius_km} km** around `({lat1:.4f}° N, {lon1:.4f}° E)`.")
+        n_rays = 36
+        n_steps = 20
+        angles_deg = np.linspace(0, 360, n_rays, endpoint=False)
+        radii_m = np.linspace(global_radius_km * 1000.0 / n_steps, global_radius_km * 1000.0, n_steps)
+
+        m_lat = 111320.0
+        m_lon = 111320.0 * np.cos(np.radians(lat1))
+
+        query_lats = [lat1]
+        query_lons = [lon1]
+        for ang in angles_deg:
+            rad = np.radians(ang)
+            for r_m in radii_m:
+                d_north = r_m * np.sin(rad)
+                d_east = r_m * np.cos(rad)
+                query_lats.append(lat1 + d_north / m_lat)
+                query_lons.append(lon1 + d_east / m_lon)
+
+        with st.spinner("📡 Scanning 360° global elevation sectors (36 rays × 20 range rings)..."):
+            try:
+                polar_elevs = fetch_elevations_batched(query_lats, query_lons)
+            except Exception as e:
+                st.error(f"Global 360° scan failed: {e}")
+                st.stop()
+
+        obs_ground_z = polar_elevs[0]
+        obs_total_z = obs_ground_z + h1
+        ray_elevs = polar_elevs[1:].reshape((n_rays, n_steps))
+
+        vis_matrix = np.zeros((n_rays, n_steps))
+        for i in range(n_rays):
+            max_slope = -np.inf
+            for j in range(n_steps):
+                d_m = radii_m[j]
+                curv = (d_m ** 2) / (2 * R_earth) if use_curvature else 0.0
+                g_z = ray_elevs[i, j] - curv
+                t_slope = (g_z - obs_total_z) / d_m
+                tgt_slope = ((g_z + global_target_alt) - obs_total_z) / d_m
+                vis_matrix[i, j] = 1.0 if tgt_slope >= max_slope else 0.0
+                if t_slope > max_slope:
+                    max_slope = t_slope
+
+        visible_pct = float(np.mean(vis_matrix) * 100.0)
+        st.info(f"📊 **Global Radar Coverage Efficiency:** **{visible_pct:.1f}%** Visible (Green) | **{100 - visible_pct:.1f}%** Terrain Blind Spot (Red)")
+
+        # Polar Plot for Global 360 Viewshed
+        theta_edges = np.deg2rad(np.linspace(0, 360, n_rays + 1))
+        r_edges = np.concatenate([[0], radii_m / 1000.0])
+        THETA, R_GRID = np.meshgrid(theta_edges, r_edges, indexing="ij")
+
+        fig_gvs, ax_gvs = plt.subplots(figsize=(8, 7), subplot_kw=dict(projection="polar"), dpi=140)
+        cmap_vs = plt.matplotlib.colors.ListedColormap(["#d32f2f", "#2e7d32"])
+        ax_gvs.pcolormesh(THETA, R_GRID, vis_matrix, cmap=cmap_vs, alpha=0.72, vmin=0, vmax=1)
+        ax_gvs.set_theta_zero_location("E")
+        ax_gvs.set_theta_direction(1)
+        ax_gvs.set_rlabel_position(45)
+        ax_gvs.grid(True, linestyle=":", color="black", alpha=0.35)
+
+        radar_dot = ax_gvs.scatter([0], [0], color="#1565c0", s=110, edgecolors="white", linewidth=1.5, label="Radar Station", zorder=5)
+        visible_patch = mpatches.Patch(color="#2e7d32", alpha=0.72, label="Visible Sector (Clear LoS)")
+        blind_patch = mpatches.Patch(color="#d32f2f", alpha=0.72, label="Blind Spot (Terrain Masked)")
+        ax_gvs.legend(handles=[radar_dot, visible_patch, blind_patch], loc="upper right", bbox_to_anchor=(1.22, 1.12))
+        ax_gvs.set_title(f"Global 360° Polar Radar Viewshed ({global_radius_km} km Radius)", fontsize=11, fontweight="bold", pad=18)
+        plt.tight_layout()
+        st.pyplot(fig_gvs)
