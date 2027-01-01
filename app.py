@@ -270,7 +270,7 @@ else:
         lons = np.linspace(lo1, lo2, samples)
         lat_str = ",".join([f"{x:.5f}" for x in lats])
         lon_str = ",".join([f"{x:.5f}" for x in lons])
-               url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str}&longitude={lon_str}"
+url = "https://api." + "open-meteo.com" + "/v1/elevation" + f"?latitude={lat_str}&longitude={lon_str}"
 
         resp = requests.get(url, timeout=10)
         resp.raise_for_status()
